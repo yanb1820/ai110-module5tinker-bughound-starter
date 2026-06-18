@@ -33,18 +33,17 @@ def assess_risk(
     # ----------------------------
     # Issue severity based risk
     # ----------------------------
+    severity_penalties = {
+        "high": (40, "High severity issue detected."),
+        "medium": (20, "Medium severity issue detected."),
+        "low": (5, "Low severity issue detected."),
+    }
     for issue in issues:
         severity = str(issue.get("severity", "")).lower()
-
-        if severity == "high":
-            score -= 40
-            reasons.append("High severity issue detected.")
-        elif severity == "medium":
-            score -= 20
-            reasons.append("Medium severity issue detected.")
-        elif severity == "low":
-            score -= 5
-            reasons.append("Low severity issue detected.")
+        if severity in severity_penalties:
+            penalty, reason = severity_penalties[severity]
+            score -= penalty
+            reasons.append(reason)
 
     # ----------------------------
     # Structural change checks
