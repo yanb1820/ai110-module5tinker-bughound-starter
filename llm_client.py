@@ -17,7 +17,7 @@ class MockClient:
 
 class GeminiClient:
     """
-    Minimal Gemini API wrapper with added error resilience.
+    Minimal Gemini  API wrapper with added error resilience.
 
     Requirements:
     - google-genai installed
@@ -31,7 +31,7 @@ class GeminiClient:
                 "Missing GEMINI_API_KEY. Create a .env file and set GEMINI_API_KEY=..."
             )
 
-        # Import here so heuristic mode doesn't require the dependency at import time.
+        # Imported here so heuristic mode works without the dependency installed.
         from google import genai
 
         self.client = genai.Client(api_key=api_key)
@@ -42,20 +42,19 @@ class GeminiClient:
         """
         Sends a single request to Gemini.
 
-        If an error occurs, it returns an empty string, triggering the agent's
-        heuristic fallback logic.
+        Returns an empty string on any error.
         """
+        merged_prompt = f"{system_prompt}\n\n{user_prompt}".strip()
+
         try:
-            merged_prompt = f"{system_prompt}\n\n{user_prompt}".strip()
             response = self.client.models.generate_content(
                 model=self.model_name,
                 contents=merged_prompt,
             )
 
-            # Defensive: response.text can be None or raise an error if blocked by filters.
+            # response.text can be None, or raise if the reply was blocked.
             return response.text or ""
 
         except Exception:
-            # Returning empty string allows the agent to detect the failure
-            # and switch to offline rules.
+            # An empty string tells the agent to use its heuristic fallback.
             return ""

@@ -16,7 +16,7 @@ def assess_risk(
     - should_autofix: bool
     """
 
-    reasons: List[str] = []
+    reasons:  List[str] = []
     score = 100
 
     if not fixed_code.strip():

@@ -5,6 +5,9 @@ from typing import Any, Dict, List, Optional
 from reliability.risk_assessor import assess_risk
 
 
+BARE_EXCEPT_REPLACEMENT = "except Exception as e:\n        # [BugHound] log or handle the error\n        "
+
+
 class BugHoundAgent:
     """
     BugHound runs a small agentic workflow:
@@ -71,11 +74,8 @@ class BugHoundAgent:
             f"CODE:\n{code_snippet}"
         )
 
-        # UPDATED: Added exception handling for API errors/rate limits
-        try:
-            raw = self.client.complete(system_prompt=system_prompt, user_prompt=user_prompt)
-        except Exception as e:
-            self._log("ANALYZE", f"API Error: {str(e)}. Falling back to heuristics.")
+        raw = self._call_llm("ANALYZE", system_prompt, user_prompt, fallback_name="heuristics")
+        if raw is None:
             return self._heuristic_analyze(code_snippet)
 
         issues = self._parse_json_array_of_issues(raw)
@@ -109,11 +109,8 @@ class BugHoundAgent:
             f"CODE:\n{code_snippet}"
         )
 
-        # UPDATED: Added exception handling for API errors/rate limits
-        try:
-            raw = self.client.complete(system_prompt=system_prompt, user_prompt=user_prompt)
-        except Exception as e:
-            self._log("ACT", f"API Error: {str(e)}. Falling back to heuristic fixer.")
+        raw = self._call_llm("ACT", system_prompt, user_prompt, fallback_name="heuristic fixer")
+        if raw is None:
             return self._heuristic_fix(code_snippet, issues)
 
         cleaned = self._strip_code_fences(raw).strip()
@@ -143,7 +140,7 @@ class BugHoundAgent:
                 {
                     "type": "Code Quality",
                     "severity": "Low",
-                    "msg": "Found print statements. Consider using logging for non-toy code.",
+                    "msg": "Found  print statements. Consider using logging for non-toy code.",
                 }
             )
 
@@ -170,10 +167,12 @@ class BugHoundAgent:
     def _heuristic_fix(self, code: str, issues: List[Dict[str, str]]) -> str:
         fixed = code
 
-        if any(i.get("type") == "Reliability" for i in issues):
-            fixed = re.sub(r"\bexcept\s*:\s*", "except Exception as e:\n        # [BugHound] log or handle the error\n        ", fixed)
+        issue_types = {i.get("type") for i in issues}
 
-        if any(i.get("type") == "Code Quality" for i in issues):
+        if "Reliability" in issue_types:
+            fixed = re.sub(r"\bexcept\s*:\s*", BARE_EXCEPT_REPLACEMENT, fixed)
+
+        if "Code Quality" in issue_types:
             if "import logging" not in fixed:
                 fixed = "import logging\n\n" + fixed
             fixed = fixed.replace("print(", "logging.info(")
@@ -186,32 +185,29 @@ class BugHoundAgent:
     def _parse_json_array_of_issues(self, text: str) -> Optional[List[Dict[str, str]]]:
         text = self._strip_code_fences(text.strip())
         parsed = self._try_json_loads(text)
+        if isinstance(parsed, dict):
+            parsed = [parsed]
         if isinstance(parsed, list):
             return self._normalize_issues(parsed)
-        if isinstance(parsed, dict):
-            return self._normalize_issues([parsed])
 
+        # Fall back to the first [...] block inside surrounding prose.
         array_str = self._extract_first_json_array(text)
-        if array_str:
-            parsed2 = self._try_json_loads(array_str)
-            if isinstance(parsed2, list):
-                return self._normalize_issues(parsed2)
+        parsed = self._try_json_loads(array_str) if array_str else None
+        if isinstance(parsed, list):
+            return self._normalize_issues(parsed)
 
         return None
 
     def _normalize_issues(self, arr: List[Any]) -> List[Dict[str, str]]:
-        issues: List[Dict[str, str]] = []
-        for item in arr:
-            if not isinstance(item, dict):
-                continue
-            issues.append(
-                {
-                    "type": str(item.get("type", "Issue")),
-                    "severity": str(item.get("severity", "Unknown")),
-                    "msg": str(item.get("msg", "")).strip(),
-                }
-            )
-        return issues
+        return [
+            {
+                "type": str(item.get("type", "Issue")),
+                "severity": str(item.get("severity", "Unknown")),
+                "msg": str(item.get("msg", "")).strip(),
+            }
+            for item in arr
+            if isinstance(item, dict)
+        ]
 
     def _try_json_loads(self, s: str) -> Any:
         try:
@@ -239,6 +235,14 @@ class BugHoundAgent:
         if match:
             return match.group(1)
         return text
+
+    def _call_llm(self, step: str, system_prompt: str, user_prompt: str, fallback_name: str) -> Optional[str]:
+        """Returns the LLM output, or None (after logging) if the call raised."""
+        try:
+            return self.client.complete(system_prompt=system_prompt, user_prompt=user_prompt)
+        except Exception as e:
+            self._log(step, f"API Error: {e}. Falling back to {fallback_name}.")
+            return None
 
     def _can_call_llm(self) -> bool:
         return self.client is not None and hasattr(self.client, "complete")
